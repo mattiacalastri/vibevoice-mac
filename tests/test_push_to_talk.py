@@ -411,3 +411,148 @@ def test_a_pausable_backend_is_paused_not_rebuilt(ptt, monkeypatch):
         eng.stop()
         t.join(timeout=2)
     assert events[-1] == "close"
+
+
+def test_a_pause_wedged_in_coreaudio_restarts_the_engine(ptt, monkeypatch):
+    """The 2026-11-02 hang, reproduced: `stream.stop()` never returned (main
+    thread in AudioOutputUnitStop, IO thread in startStopCallback, each waiting
+    on the other's mutex). The mic dot stayed lit for 2.5 hours, dictation was
+    dead and SIGTERM was ignored. A pause that misses the deadline must hand
+    the process over to a restart, which is what releases the mic."""
+    import threading
+    import time
+
+    monkeypatch.setattr(engine, "MIC_IDLE_CLOSE", 0.05)
+    monkeypatch.setattr(engine, "MIC_CALL_DEADLINE", 0.2)
+    monkeypatch.setattr(engine, "transcribe", lambda audio: "")
+    never = threading.Event()
+    restarted = []
+    eng = engine.Engine()
+
+    class _WedgingCapture:
+        name = "fake-wedging"
+
+        def __init__(self, callback):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def pause(self):
+            never.wait()          # stuck in CoreAudio, forever
+
+        def resume(self):
+            pass
+
+    monkeypatch.setattr(engine, "_select_capture_backend", lambda: _WedgingCapture)
+    monkeypatch.setattr(engine, "_restart_process",
+                        lambda: restarted.append(time.monotonic()))
+    t = threading.Thread(target=eng.run, daemon=True)
+    t0 = time.monotonic()
+    t.start()
+    try:
+        t.join(timeout=3)
+        assert restarted, "a wedged pause left the engine holding the mic"
+        assert restarted[0] - t0 < 2.0
+        assert not t.is_alive(), "the capture loop kept running on a dead stream"
+    finally:
+        eng.stop()
+        never.set()
+
+
+def test_a_healthy_pause_does_not_restart(ptt, monkeypatch):
+    import threading
+    import time
+
+    monkeypatch.setattr(engine, "MIC_IDLE_CLOSE", 0.05)
+    monkeypatch.setattr(engine, "MIC_CALL_DEADLINE", 0.5)
+    monkeypatch.setattr(engine, "transcribe", lambda audio: "")
+    restarted, events = [], []
+    eng = engine.Engine()
+
+    class _Capture:
+        name = "fake-ok"
+
+        def __init__(self, callback):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def pause(self):
+            events.append("pause")
+
+        def resume(self):
+            events.append("resume")
+
+    monkeypatch.setattr(engine, "_select_capture_backend", lambda: _Capture)
+    monkeypatch.setattr(engine, "_restart_process", lambda: restarted.append(1))
+    t = threading.Thread(target=eng.run, daemon=True)
+    t.start()
+    try:
+        end = time.monotonic() + 3
+        while time.monotonic() < end and "pause" not in events:
+            time.sleep(0.01)
+        engine.PTT_FILE.write_text("")
+        while time.monotonic() < end and "resume" not in events:
+            time.sleep(0.01)
+        assert events[:2] == ["pause", "resume"] and not restarted
+    finally:
+        eng.stop()
+        t.join(timeout=2)
+
+
+def test_a_stop_signal_leaves_within_the_deadline_even_if_close_hangs(monkeypatch):
+    """SIGTERM from the pill must end the process even when closing the stream
+    wedges: the handler arms a hard exit before asking the engine to stop."""
+    import threading
+
+    monkeypatch.setattr(engine, "SHUTDOWN_DEADLINE", 0.1)
+    exited = threading.Event()
+    codes = []
+    monkeypatch.setattr(engine, "_exit_process",
+                        lambda code: (codes.append(code), exited.set()))
+    eng = engine.Engine()
+    engine._shutdown_with_deadline(eng)
+    assert eng._stop.is_set()
+    assert exited.wait(2), "no hard exit after the shutdown deadline"
+    assert codes == [0]
+
+
+def test_a_mic_call_that_raises_counts_as_a_miss():
+    def boom():
+        raise RuntimeError("PortAudio error")
+    assert engine._call_with_deadline(boom, 1.0) is False
+    assert engine._call_with_deadline(lambda: None, 1.0) is True
+
+
+def test_no_restart_once_a_quit_is_under_way(ptt, monkeypatch):
+    """SIGTERM racing a wedged call must not bring the engine back."""
+    restarted = []
+    monkeypatch.setattr(engine, "_restart_process", lambda: restarted.append(1))
+    eng = engine.Engine()
+    eng.stop()
+    eng._mic_wedged("pause")
+    assert not restarted
+
+
+def test_restarts_stop_after_the_cap(monkeypatch):
+    """A mic that wedges on every pause must not become a restart loop."""
+    codes, execs = [], []
+    monkeypatch.setenv("VIBEVOICE_WEDGE_RESTARTS", str(engine.WEDGE_RESTARTS_MAX))
+    monkeypatch.setattr(engine, "_exit_process", codes.append)
+    monkeypatch.setattr(engine.os, "execv", lambda *a: execs.append(a))
+    engine._restart_process()
+    assert codes == [engine.EXIT_MIC_WEDGED] and not execs
+
+    codes.clear()
+    monkeypatch.setenv("VIBEVOICE_WEDGE_RESTARTS", "0")
+    engine._restart_process()
+    assert execs and execs[0][1][1:] == engine.sys.argv and not codes
+    assert engine.os.environ["VIBEVOICE_WEDGE_RESTARTS"] == "1"

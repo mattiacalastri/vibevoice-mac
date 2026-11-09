@@ -153,6 +153,7 @@ SOUNDS_DIR = Path(os.path.abspath(__file__)).parent / "assets" / "sounds"
 # engine.py / autosend.py live next to this file
 ENGINE_PATH   = Path(os.path.abspath(__file__)).parent / "engine.py"
 AUTOSEND_PATH = Path(os.path.abspath(__file__)).parent / "autosend.py"
+ADAPT_PATH    = Path(os.path.abspath(__file__)).parent / "adapt.py"
 
 # Menu-bar-only mode: the floating pill + robot widget are the live
 # waveform/TTS visualiser, but the user wants a single surface — the menu-bar item.
@@ -1246,6 +1247,30 @@ def _start_engine():
         _note_life(f"engine spawn failed: {type(e).__name__}: {e}")
 
 
+def _start_adapt():
+    """Fit VibeVoice to this Mac with the user's own Claude Code (adapt.py).
+
+    One-shot and in the background: `--if-changed` makes it a no-op unless the
+    installed apps, the projects or Claude Code itself changed, so a normal
+    start costs one probe of /Applications. Its result reaches the engine and
+    autosend through adapt.json, never through an import (invariant #9)."""
+    try:
+        # The probe sends app and project names to the user's own Claude
+        # account; VIBEVOICE_ADAPT=0 keeps them on the Mac.
+        if not ADAPT_PATH.exists() or os.environ.get("VIBEVOICE_ADAPT") == "0":
+            return
+        try:
+            rotate_log(STATE_DIR / "adapt.err")
+            err = open(STATE_DIR / "adapt.err", "ab")
+        except Exception:
+            err = subprocess.DEVNULL
+        subprocess.Popen([_child_python(), str(ADAPT_PATH), "--if-changed"],
+                         stdout=subprocess.DEVNULL, stderr=err,
+                         start_new_session=True, env=_clean_child_env())
+    except Exception as e:
+        _note_life(f"adapt spawn failed: {type(e).__name__}: {e}")
+
+
 def _note_life(line):
     """App and engine lifecycle in chip.log, next to the key events: when the
     pill vanishes, the last line says whether it was a quit (this hook ran) or
@@ -1446,15 +1471,46 @@ def apply_settings(cfg: dict) -> bool:
     return config.engine_restart_needed(previous, merged)
 
 
-def _stop_engine():
+# On quit, an engine still alive this long after SIGTERM is killed outright.
+# Longer than the engine's own SHUTDOWN_DEADLINE (3 s), so a healthy engine
+# always leaves on its own first.
+ENGINE_KILL_GRACE = 4.0
+
+
+def _stop_engine(force_after=None):
     # Absolute path, for the reason spelled out in _engine_running: a bare
     # `pkill -f engine.py` is a loaded gun pointed at every other process on the
     # machine that happens to carry that string in argv.
+    pattern = _argv_pattern(ENGINE_PATH)
+    pids = []
+    if force_after is not None:
+        try:
+            pids = subprocess.run(["pgrep", "-f", pattern], capture_output=True,
+                                  text=True).stdout.split()
+        except Exception:
+            pids = []
     try:
-        subprocess.Popen(["pkill", "-f", _argv_pattern(ENGINE_PATH)],
+        subprocess.Popen(["pkill", "-f", pattern],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception:
         pass
+    # An engine wedged in CoreAudio ignored SIGTERM for 2.5 hours with the mic
+    # dot lit and the app closed (2026-11-02). On quit the pill is about to
+    # die, so the follow-up runs detached, and only on the pids seen NOW that
+    # still carry our engine's argv: a pattern-based kill seconds later could
+    # hit an engine started after it, a bare pid one that was reused.
+    if pids:
+        try:
+            subprocess.Popen(
+                ["/bin/sh", "-c",
+                 'sleep "$0"; pat="$1"; shift; live=$(pgrep -f "$pat"); '
+                 'for p in "$@"; do echo "$live" | grep -qx "$p" && '
+                 'kill -KILL "$p" 2>/dev/null; done',
+                 str(force_after), pattern, *pids],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True)
+        except Exception:
+            pass
 
 
 def _autosend_running():
@@ -1546,6 +1602,7 @@ class Controller(NSObject):
         if not self.demo and not self.place:
             _note_life("app start, autostart=%s, engine running=%s" % (
                 os.environ.get("VIBEVOICE_ENGINE_AUTOSTART"), _engine_running()))
+            _start_adapt()
         if (not self.demo and not self.place
                 and os.environ.get("VIBEVOICE_ENGINE_AUTOSTART") == "1"
                 and not _engine_running()):
@@ -2225,7 +2282,7 @@ class Controller(NSObject):
                 NSMakePoint(frame.origin.x, frame.origin.y + frame.size.height))
 
     def quitAll_(self, sender):
-        _stop_engine()
+        _stop_engine(force_after=ENGINE_KILL_GRACE)
         NSApp.terminate_(self)
 
     # NSApplicationDelegate. The menu item above is only ONE way out. Cmd+Q,
@@ -2239,7 +2296,7 @@ class Controller(NSObject):
         _note_life("app quit (terminate)")
         if getattr(self, "chip", None) is not None:
             self.chip.shutdown()
-        _stop_engine()
+        _stop_engine(force_after=ENGINE_KILL_GRACE)
 
     # ── live sources ──
     def _read_levels(self):

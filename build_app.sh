@@ -41,7 +41,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 # ── source the launcher runs (self-contained under Resources/) ────────────────
-cp "$SRC/vibevoice.py" "$SRC/engine.py" "$SRC/autosend.py" \
+cp "$SRC/vibevoice.py" "$SRC/engine.py" "$SRC/autosend.py" "$SRC/adapt.py" \
    "$SRC/requirements.txt" "$APP/Contents/Resources/"
 # The LED master, landed under the plist's CFBundleIconFile name. The file
 # literally called VibeVoice.icns is the RETIRED teal waveform that BRAND.md

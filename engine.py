@@ -112,6 +112,7 @@ CORPUS_FILE = STATE_DIR / "corpus.jsonl"    # the learning corpus: every real ut
 MUTED_FILE = STATE_DIR / "muted"        # control file: presence = mic paused (pill writes, engine reads)
 RETURN_HELD_FILE = STATE_DIR / "return_held"  # control file: presence = no Return after paste (pill writes, engine reads)
 DICT_FILE = STATE_DIR / "dictionary.txt"  # control file: personal terms, one per line (user/tools write, engine reads)
+ADAPT_FILE = STATE_DIR / "adapt.json"     # control file: this Mac's extra paste targets (adapt.py writes, engine reads)
 METRICS_FILE = STATE_DIR / "metrics.jsonl"  # per-utterance latency telemetry, JSONL, capped
 CORRECTIONS_FILE = STATE_DIR / "corrections.jsonl"  # control file: user corrections (tools write, engine reads)
 PARTIAL_FILE = STATE_DIR / "partial.txt"  # live draft while speaking; absent = nothing in flight
@@ -265,6 +266,21 @@ PTT_POLL = 0.015        # flag-file poll period (seconds)
 # the grace only has to cover the release tail and the finalize: at 30 s the
 # dot stayed lit through a whole working session of short dictations.
 MIC_IDLE_CLOSE = 2.0
+# Pausing a PortAudio stream can deadlock inside CoreAudio: the main thread sat
+# in AudioOutputUnitStop waiting on the HAL mutex while the IO thread's
+# start/stop callback waited on the AudioUnit's — for 2.5 hours, mic dot lit,
+# dictation dead, and SIGTERM ignored because Python only runs signal handlers
+# on the (stuck) main thread (sampled 2026-11-02). So pause/resume run on a
+# worker with a deadline, and a stream that misses it is unrecoverable in this
+# process: the engine re-executes itself, which releases the mic and brings
+# dictation back without the user noticing.
+MIC_CALL_DEADLINE = 3.0
+# After a stop signal the process is gone within this, whatever is stuck.
+SHUTDOWN_DEADLINE = 3.0
+# Re-executions after a wedge before giving up (a mic that wedges on every
+# pause must not turn into a restart loop).
+WEDGE_RESTARTS_MAX = 3
+EXIT_MIC_WEDGED = 75
 # run() decodes a second of silence at start (Engine._warm_up). The test suite
 # turns this off: every run() test loaded the real model, and on the slower CI
 # runner two warm-ups overlapped and MLX segfaulted the whole suite (2026-10-31).
@@ -1457,6 +1473,26 @@ def unstreamed_tail(streamed: str, final: str) -> str:
 # bundle id. Everywhere else the focused element must be a text element.
 PASTE_TARGETS = ("antigravity", "terminal", "iterm", "vscode", "cursor", "warp",
                  "ghostty", "kitty", "alacritty", "wezterm", "zed", "com.anthropic")
+
+
+def paste_targets() -> tuple:
+    """PASTE_TARGETS plus the ones adapt.py found on this Mac (adapt.json).
+
+    Only ever widens the built-in list; a missing or malformed file is the
+    built-in list alone. Read at each paste — a file this small costs nothing,
+    and an adaptation counts from the next sentence without a restart.
+    """
+    import json
+    try:
+        extra = json.loads(ADAPT_FILE.read_text()).get("paste_targets")
+    except Exception:
+        return PASTE_TARGETS
+    if not isinstance(extra, list):
+        return PASTE_TARGETS
+    return PASTE_TARGETS + tuple(
+        t for t in extra if isinstance(t, str) and len(t) >= 3 and t not in PASTE_TARGETS)
+
+
 TEXT_ROLES = frozenset({"AXTextArea", "AXTextField", "AXComboBox", "AXSearchField"})
 # Roles that can never take typed text. Anything else that is not in TEXT_ROLES
 # (a web area, a bare group in a chat app) is given the benefit of the doubt: a
@@ -1479,7 +1515,7 @@ def paste_verdict(pasted: bool, secure: bool, bundle: str, role, ax_ok: bool) ->
         return False, "secure"
     if "vibevoice" in bundle:
         return False, "vibevoice"
-    if any(t in bundle for t in PASTE_TARGETS):
+    if any(t in bundle for t in paste_targets()):
         return True, "target"
     if not ax_ok:
         return True, "unknown"
@@ -2112,6 +2148,59 @@ class SileroVad:
 
 # ── Audio engine ─────────────────────────────────────────────────────────────
 
+def _call_with_deadline(fn, seconds: float) -> bool:
+    """Run `fn` on a daemon worker; True if it returned cleanly within `seconds`.
+
+    The worker is abandoned on a miss: a thread stuck in CoreAudio cannot be
+    cancelled, only left behind by the process that owns it. A call that
+    raised counts as a miss too: the stream is in an unknown state."""
+    done = threading.Event()
+    ok = []
+
+    def _target() -> None:
+        try:
+            fn()
+            ok.append(True)
+        except Exception as err:
+            sys.stderr.write(f"VibeVoice: mic call failed: {err}\n")
+        finally:
+            done.set()
+
+    threading.Thread(target=_target, name="mic-call", daemon=True).start()
+    return done.wait(seconds) and bool(ok)
+
+
+def _exit_process(code: int) -> None:
+    """Leave now, whatever thread is stuck: process exit releases the mic."""
+    os._exit(code)
+
+
+def _restart_process() -> None:
+    """Replace this process with a fresh engine: same interpreter, same argv
+    (so the pill's `pgrep -f ENGINE_PATH` still finds it), same env. exec
+    drops every thread, the wedged one included, and with them the mic."""
+    restarts = int(os.environ.get("VIBEVOICE_WEDGE_RESTARTS", "0") or 0)
+    if restarts >= WEDGE_RESTARTS_MAX:
+        sys.stderr.write("VibeVoice: mic wedged again; giving up, engine exits.\n")
+        _exit_process(EXIT_MIC_WEDGED)
+        return
+    os.environ["VIBEVOICE_WEDGE_RESTARTS"] = str(restarts + 1)
+    try:
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+    except Exception as err:
+        sys.stderr.write(f"VibeVoice: could not restart the engine: {err}\n")
+        _exit_process(EXIT_MIC_WEDGED)
+
+
+def _shutdown_with_deadline(engine: "Engine") -> None:
+    """Ask the engine to stop, and make sure the process is gone within
+    SHUTDOWN_DEADLINE even if closing the stream wedges in CoreAudio."""
+    timer = threading.Timer(SHUTDOWN_DEADLINE, _exit_process, (0,))
+    timer.daemon = True
+    timer.start()
+    engine.stop()
+
+
 class Engine:
     """Speech-gated microphone capture + transcription state machine.
 
@@ -2291,7 +2380,9 @@ class Engine:
                 self._hold_mic_while_active()
                 if self._stop.is_set():
                     return
-                cap.pause()
+                if not _call_with_deadline(cap.pause, MIC_CALL_DEADLINE):
+                    self._mic_wedged("pause")
+                    return
                 while not self._stop.is_set() and not self._ptt_held:
                     self._stop.wait(PTT_POLL)
                 if self._stop.is_set():
@@ -2300,9 +2391,27 @@ class Engine:
                 with self._lock:
                     # Pre-roll left from the previous session is minutes old.
                     self._pre.clear()
-                cap.resume()
+                if not _call_with_deadline(cap.resume, MIC_CALL_DEADLINE):
+                    self._mic_wedged("resume")
+                    return
                 sys.stderr.write(
                     f"VibeVoice: mic resumed in {(time.monotonic() - t_open) * 1000:.0f} ms\n")
+
+    def _mic_wedged(self, call: str) -> None:
+        """A pause/resume missed MIC_CALL_DEADLINE: the stream is lost to
+        CoreAudio. Leave the state clean, then restart the process — the only
+        way to release a mic held by a thread that will never return."""
+        if self._stop.is_set():
+            # A quit is already under way: its deadline ends the process, a
+            # restart here would bring the engine back after the user closed it.
+            return
+        sys.stderr.write(
+            f"VibeVoice: mic {call} stuck in CoreAudio for "
+            f"{MIC_CALL_DEADLINE:.0f}s; restarting the engine to release the mic.\n")
+        write_state("idle")
+        clear_partial()
+        release_autosend()
+        _restart_process()
 
     def stop(self) -> None:
         """Signal the capture loop to exit."""
@@ -2798,7 +2907,7 @@ def main() -> int:
     engine = Engine()
 
     def _shutdown(*_args) -> None:
-        engine.stop()
+        _shutdown_with_deadline(engine)
 
     # Clean shutdown on Ctrl-C / SIGTERM.
     try:

@@ -84,6 +84,7 @@ TARGET_APPS = {
 STATE_DIR = Path(os.path.expanduser("~/.vibevoice"))
 STATE_DIR.mkdir(parents=True, exist_ok=True)
 STATE_FILE = STATE_DIR / "autosend"        # "on" | "off"
+ADAPT_FILE = STATE_DIR / "adapt.json"      # extra target apps found by adapt.py (read only)
 
 # External tools can suspend auto-send by writing a unix timestamp here.
 # TTL safety auto-clears the flag if it ages out (anti-deadlock).
@@ -157,13 +158,30 @@ def set_enabled(v: bool) -> None:
     STATE_FILE.write_text("on" if v else "off")
 
 
+def target_apps() -> set:
+    """TARGET_APPS plus the app names adapt.py found on this Mac (adapt.json).
+
+    Only ever widens the built-in set; a missing or malformed file is the
+    built-in set alone. Names shorter than 3 characters are refused: they are
+    matched as substrings, and «Co» would arm every app with those letters.
+    """
+    import json
+    try:
+        extra = json.loads(ADAPT_FILE.read_text()).get("autosend_apps")
+    except Exception:
+        return set(TARGET_APPS)
+    if not isinstance(extra, list):
+        return set(TARGET_APPS)
+    return set(TARGET_APPS) | {n for n in extra if isinstance(n, str) and len(n) >= 3}
+
+
 def is_target_app() -> bool:
     if not HAS_APPKIT:
         return True
     try:
         info = NSWorkspace.sharedWorkspace().activeApplication()
         app_name = info.get("NSApplicationName", "")
-        return any(t in app_name for t in TARGET_APPS)
+        return any(t in app_name for t in target_apps())
     except Exception:
         return False
 
