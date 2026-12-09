@@ -150,8 +150,12 @@ def test_edge_glow_fades_in_and_out():
 
 
 def test_edge_glow_style_is_the_one_mattia_chose():
+    """09/12/2026: «I · Orizzonte» — only the bottom edge, gentle, slow colours
+    (the full ring «A» was too invasive and repetitive)."""
     import edge_glow as eg
-    assert eg.RINGS == [(50.0, 0.45, 22.0), (20.0, 0.7, 8.0), (6.0, 0.95, 2.0), (2.0, 1.0, 0.0)]
+    assert eg.EDGE == "bottom"
+    assert eg.RINGS == [(18.0, 0.3, 10.0), (6.0, 0.6, 2.0), (2.0, 0.85, 0.0)]
+    assert eg.TURN_S == 6.0 and eg.VOICE == 0.6
     assert eg.voice_level(None) == 0.0 and 0.0 < eg.voice_level([0.0] * 59 + [0.05]) <= 1.0
 
 
