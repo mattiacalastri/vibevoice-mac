@@ -154,8 +154,20 @@ def test_edge_glow_style_is_the_one_mattia_chose():
     (the full ring «A» was too invasive and repetitive)."""
     import edge_glow as eg
     assert eg.EDGE == "bottom"
-    assert eg.RINGS == [(18.0, 0.3, 10.0), (6.0, 0.6, 2.0), (2.0, 0.85, 0.0)]
-    assert eg.TURN_S == 6.0 and eg.VOICE == 0.6
+    assert eg.TURN_S == 6.0
+
+
+def test_the_bottom_light_rises_in_siri_waves_with_the_voice():
+    """09/12/2026: a wider light on the bottom edge, in waves that grow with the voice."""
+    import edge_glow as eg
+    quiet = eg.wave_heights(64, 1.0, 0.0, 1.0)
+    loud = eg.wave_heights(64, 1.0, 1.0, 1.0)
+    assert len(quiet) == len(loud) == 64
+    assert min(quiet) >= 0.0 and max(quiet) >= eg.WAVE_BASE * 0.5   # lit even in silence
+    assert max(loud) > max(quiet) + eg.WAVE_AMP * 0.4               # the voice lifts it
+    assert eg.wave_heights(64, 1.0, 1.0, 1.0) != eg.wave_heights(64, 1.4, 1.0, 1.0)  # it moves
+    half = eg.wave_heights(64, 1.0, 1.0, 0.5)                       # opening from the middle
+    assert half[0] == 0.0 and half[-1] == 0.0 and half[32] > 0.0
     assert eg.voice_level(None) == 0.0 and 0.0 < eg.voice_level([0.0] * 59 + [0.05]) <= 1.0
 
 
