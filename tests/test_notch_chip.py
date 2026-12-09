@@ -181,3 +181,22 @@ def test_the_glow_runs_out_of_the_notch_and_back():
     assert eg.glow_reveal(0.0, None, 1.0) == 1.0
     assert eg.glow_reveal(0.0, 2.0, 2.0) == 1.0
     assert eg.glow_reveal(0.0, 2.0, 2.0 + eg.REVEAL_S) < 1e-9
+
+
+def test_the_live_caption_sits_above_the_dock_centred():
+    """09/12/2026: the dictated text shows live in a chip above the Dock."""
+    screen = (0.0, 0.0, 1512.0, 982.0)
+    with_dock = (0.0, 78.0, 1512.0, 871.0)          # visible frame starts above the Dock
+    x, y, w, h = nc.caption_rect(screen, with_dock, 300.0)
+    assert y == 78.0 + nc.CAPTION_GAP and h == nc.CAPTION_H
+    assert abs((x + w / 2) - 756.0) < 1e-9           # centred on the screen
+    assert w == 300.0 + 2 * nc.CAPTION_PAD
+
+
+def test_the_live_caption_width_is_bounded():
+    screen = (0.0, 0.0, 1512.0, 982.0)
+    hidden_dock = (0.0, 0.0, 1512.0, 949.0)          # Dock hidden or on a side
+    _x, y, w, _h = nc.caption_rect(screen, hidden_dock, 5.0)
+    assert w == nc.CAPTION_MIN_W and y == nc.CAPTION_GAP
+    _x, _y, w, _h = nc.caption_rect(screen, hidden_dock, 5000.0)
+    assert w == nc.CAPTION_MAX_W
