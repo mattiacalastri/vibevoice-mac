@@ -1316,6 +1316,29 @@ def split_history_line(record) -> tuple | None:
         return "", text
 
 
+def history_entry_at(starts, index):
+    """Which entry of the history list a character `index` falls in, given the
+    ascending offset where each entry starts; None for an empty list."""
+    import bisect
+    if not starts or index < 0:
+        return None
+    return bisect.bisect_right(starts, index) - 1
+
+
+class _HistoryView(NSTextView):
+    """The history list: one click on a dictation copies it (09/12/2026)."""
+
+    def mouseDown_(self, event):
+        owner = getattr(self, "owner", None)
+        if owner is None:
+            return
+        p = self.convertPoint_fromView_(event.locationInWindow(), None)
+        owner.historyClickedAt_(int(self.characterIndexForInsertionAtPoint_(p)))
+
+    def resetCursorRects(self):
+        self.addCursorRect_cursor_(self.visibleRect(), NSCursor.pointingHandCursor())
+
+
 def _set_menu_symbol(item, symbol: str) -> None:
     """Put an SF Symbol on a menu item; text-only if the symbol is unavailable."""
     try:
@@ -2179,9 +2202,11 @@ class Controller(NSObject):
         y -= self._S_HIST
         sc = NSScrollView.alloc().initWithFrame_(
             NSMakeRect(self._S_PAD, y, W - 2 * self._S_PAD, self._S_HIST))
-        tv = NSTextView.alloc().initWithFrame_(
+        tv = _HistoryView.alloc().initWithFrame_(
             NSMakeRect(0, 0, W - 2 * self._S_PAD, self._S_HIST))
+        tv.owner = self
         tv.setEditable_(False)
+        tv.setSelectable_(False)             # a click copies the dictation instead
         sc.setBorderType_(0)                 # NSNoBorder
         sc.setDrawsBackground_(False)
         sc.setWantsLayer_(True)
@@ -2293,14 +2318,48 @@ class Controller(NSObject):
             NSForegroundColorAttributeName: NSColor.labelColor(),
             NSParagraphStyleAttributeName: para,
         }
+        green = NSColor.colorWithCalibratedRed_green_blue_alpha_(0.12, 1.0, 0.32, 1.0)
+        copied = getattr(self, "_hist_copied", None)   # (text, until) after a click
+        if copied and time.time() > copied[1]:
+            copied = self._hist_copied = None
         out = NSMutableAttributedString.alloc().init()
+        starts = []
+        self._hist_rows = rows
         for i, (hhmm, text) in enumerate(rows):
+            starts.append(out.length())
+            mark = copied is not None and text == copied[0]
             # A tab to a fixed stop keeps every text starting on one vertical line.
             out.appendAttributedString_(NSAttributedString.alloc().initWithString_attributes_(
-                hhmm + "\t", time_attrs))
+                ("✓" if mark else hhmm) + "\t",
+                {**time_attrs, NSForegroundColorAttributeName: green} if mark else time_attrs))
+            if mark:
+                out.appendAttributedString_(NSAttributedString.alloc().initWithString_attributes_(
+                    text + ("\n" if i < len(rows) - 1 else ""),
+                    {**text_attrs, NSForegroundColorAttributeName: green}))
+                continue
             out.appendAttributedString_(NSAttributedString.alloc().initWithString_attributes_(
                 text + ("\n" if i < len(rows) - 1 else ""), text_attrs))
+        self._hist_starts = starts
         self._set_hist.textStorage().setAttributedString_(out)
+
+    def historyClickedAt_(self, index):
+        """Copy the dictation under the click, and mark it green with a ✓ for a
+        moment — the proof that it is on the clipboard."""
+        rows = getattr(self, "_hist_rows", None) or []
+        i = history_entry_at(getattr(self, "_hist_starts", []), index)
+        if i is None or i >= len(rows):
+            return
+        text = rows[i][1]
+        try:
+            pb = NSPasteboard.generalPasteboard()
+            pb.clearContents()
+            pb.setString_forType_(text, NSPasteboardTypeString)
+        except Exception:
+            return
+        self._hist_copied = (text, time.time() + 1.4)
+        self._reload_history()
+        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+            1.5, self, "historyTick:", None, False)
 
     def settingsChanged_(self, _sender):
         # Pure wiring: read the controls, hand them to apply_settings, obey the answer.

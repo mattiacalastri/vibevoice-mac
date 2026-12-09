@@ -65,3 +65,14 @@ def test_the_window_gets_time_and_text_apart_to_style_them():
     assert split_history_line({"ts": ts, "text": " Molto figo. "}) == ("19:49", "Molto figo.")
     assert split_history_line({"text": "senza ora"}) == ("", "senza ora")
     assert split_history_line({"ts": ts, "text": "  "}) is None
+
+
+def test_a_click_finds_the_dictation_under_it():
+    """09/12/2026: one click on a dictation in Settings copies it."""
+    from vibevoice import history_entry_at
+    starts = [0, 40, 95]                     # where each entry begins in the list
+    assert history_entry_at(starts, 0) == 0
+    assert history_entry_at(starts, 39) == 0
+    assert history_entry_at(starts, 40) == 1
+    assert history_entry_at(starts, 500) == 2
+    assert history_entry_at([], 3) is None and history_entry_at(starts, -1) is None
