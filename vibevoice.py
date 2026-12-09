@@ -1294,6 +1294,16 @@ def format_history_line(record) -> str | None:
     so a torn or malformed line is possible — and one bad line must not blank the
     whole list. An unusable timestamp degrades to the text alone rather than hiding it.
     """
+    parts = split_history_line(record)
+    if parts is None:
+        return None
+    hhmm, text = parts
+    return f"{hhmm}  {text}" if hhmm else text
+
+
+def split_history_line(record) -> tuple | None:
+    """The same entry as ("HH:MM", text) — time "" when unusable — so the window
+    can set the time apart from the text instead of running them together."""
     if not isinstance(record, dict):
         return None
     text = record.get("text")
@@ -1301,9 +1311,9 @@ def format_history_line(record) -> str | None:
         return None
     text = text.strip()
     try:
-        return f"{datetime.fromtimestamp(float(record['ts'])):%H:%M}  {text}"
+        return f"{datetime.fromtimestamp(float(record['ts'])):%H:%M}", text
     except (KeyError, TypeError, ValueError, OSError, OverflowError):
-        return text
+        return "", text
 
 
 def _set_menu_symbol(item, symbol: str) -> None:
@@ -1367,6 +1377,8 @@ _S_TEXT = {
                "Scrive il testo dove hai il cursore, senza copiare e incollare"),
         "ar": ("Invio automatico",
                "Preme Invio da solo appena il testo è arrivato"),
+        "wv": ("Onde della voce", "In fondo allo schermo la luce sale e scende con la tua voce"),
+        "cp": ("Testo sopra il Dock", "Mentre parli vedi le parole comparire sopra il Dock"),
         "dk": ("Icona nel Dock",
                "Mostra VibeVoice in fondo allo schermo, tra le app aperte"),
     },
@@ -1381,6 +1393,8 @@ _S_TEXT = {
                "Types the text where your cursor is, no copy and paste"),
         "ar": ("Auto-Return",
                "Presses Return for you as soon as the text has landed"),
+        "wv": ("Voice waves", "Light at the bottom of the screen rises and falls with your voice"),
+        "cp": ("Text above the Dock", "See your words appear above the Dock as you speak"),
         "dk": ("Dock icon",
                "Shows VibeVoice at the bottom of the screen, with the open apps"),
     },
@@ -1395,6 +1409,8 @@ _S_TEXT = {
                "Escribe el texto donde está el cursor, sin copiar y pegar"),
         "ar": ("Intro automático",
                "Pulsa Intro por ti en cuanto llega el texto"),
+        "wv": ("Ondas de voz", "La luz al pie de la pantalla sube y baja con tu voz"),
+        "cp": ("Texto sobre el Dock", "Ves tus palabras aparecer sobre el Dock mientras hablas"),
         "dk": ("Icono en el Dock",
                "Muestra VibeVoice abajo, entre las apps abiertas"),
     },
@@ -1409,6 +1425,8 @@ _S_TEXT = {
                "Écrit le texte là où se trouve le curseur, sans copier-coller"),
         "ar": ("Retour automatique",
                "Appuie sur Entrée dès que le texte est arrivé"),
+        "wv": ("Ondes de la voix", "En bas de l'écran, la lumière monte et descend avec votre voix"),
+        "cp": ("Texte au-dessus du Dock", "Vos mots apparaissent au-dessus du Dock pendant que vous parlez"),
         "dk": ("Icône du Dock",
                "Affiche VibeVoice en bas de l'écran, parmi les apps ouvertes"),
     },
@@ -1423,6 +1441,8 @@ _S_TEXT = {
                "Schreibt den Text dorthin, wo dein Cursor steht"),
         "ar": ("Automatische Eingabe",
                "Drückt für dich die Eingabetaste, sobald der Text da ist"),
+        "wv": ("Stimmwellen", "Unten am Bildschirm steigt und fällt das Licht mit deiner Stimme"),
+        "cp": ("Text über dem Dock", "Beim Sprechen erscheinen deine Worte über dem Dock"),
         "dk": ("Dock-Symbol",
                "Zeigt VibeVoice unten am Bildschirm bei den offenen Apps"),
     },
@@ -1437,6 +1457,8 @@ _S_TEXT = {
                "Escreve o texto onde está o cursor, sem copiar e colar"),
         "ar": ("Enter automático",
                "Carrega em Enter por ti assim que o texto chega"),
+        "wv": ("Ondas da voz", "No fundo do ecrã a luz sobe e desce com a tua voz"),
+        "cp": ("Texto acima da Dock", "Vês as tuas palavras a aparecer acima da Dock enquanto falas"),
         "dk": ("Ícone na Dock",
                "Mostra o VibeVoice em baixo, entre as apps abertas"),
     },
@@ -1965,6 +1987,9 @@ class Controller(NSObject):
     _S_GAP      = 20        # card to the next section header
     _S_HIST     = 168       # history card
     _S_RADIUS   = 10.0
+    # row key in the window -> key in config.json
+    _S_KEYS = {"vp": "vp", "as": "autosend", "ar": "autosend_return", "dk": "dock",
+               "wv": "waves", "cp": "caption"}
 
     def _s_section(self, parent, title, y):
         """Small-caps section label. Tracked, quiet, tertiary — a section label
@@ -2059,7 +2084,7 @@ class Controller(NSObject):
         SECTIONS = [
             (T["voice"], [T["lang"] + ("lang",), T["vp"] + ("vp",)]),
             (T["behaviour"], [T["as"] + ("as",), T["ar"] + ("ar",)]),
-            (T["appearance"], [T["dk"] + ("dk",)]),
+            (T["appearance"], [T["wv"] + ("wv",), T["cp"] + ("cp",), T["dk"] + ("dk",)]),
         ]
 
         def card_h(rows):
@@ -2134,7 +2159,7 @@ class Controller(NSObject):
                     card.addSubview_(pop)
                     made[key] = pop
                 else:
-                    made[key] = self._s_switch(card, cfg[{"vp":"vp","as":"autosend","ar":"autosend_return","dk":"dock"}[key]], ry, h)
+                    made[key] = self._s_switch(card, cfg[self._S_KEYS[key]], ry, h)
                 if i < len(rows) - 1:
                     ry -= 1
                     self._s_divider(card, ry)
@@ -2177,6 +2202,8 @@ class Controller(NSObject):
         self._set_as = made["as"]
         self._set_ar = made["ar"]
         self._set_dk = made["dk"]
+        self._set_wv = made["wv"]
+        self._set_cp = made["cp"]
         self._set_hist = tv
         self._settings_win = win
         self._reload_history()
@@ -2237,11 +2264,43 @@ class Controller(NSObject):
                 record = json.loads(ln)
             except ValueError:
                 continue
-            shown = format_history_line(record)
-            if shown:
-                rows.append(shown)
-        self._set_hist.setString_("\n".join(rows) if rows else
-                                  getattr(self, "_s_empty", "(no transcriptions yet)"))
+            parts = split_history_line(record)
+            if parts:
+                rows.append(parts)
+        if not rows:
+            self._set_hist.setString_(getattr(self, "_s_empty", "(no transcriptions yet)"))
+            return
+        # One entry per paragraph: the time in a quiet column, the text in full
+        # contrast, wrapped lines aligned under the text, air between entries.
+        # It used to be one run of same-size lines where nothing told one
+        # dictation from the next.
+        from AppKit import NSMutableParagraphStyle, NSParagraphStyleAttributeName
+        from Foundation import NSMutableAttributedString
+        para = NSMutableParagraphStyle.alloc().init()
+        para.setHeadIndent_(48.0)
+        para.setParagraphSpacing_(9.0)
+        para.setLineSpacing_(2.0)
+        para.setTabStops_([])                 # one stop every 48 pt: the text column
+        para.setDefaultTabInterval_(48.0)
+        time_attrs = {
+            NSFontAttributeName: NSFont.monospacedDigitSystemFontOfSize_weight_(11.0, 0.2),
+            NSForegroundColorAttributeName:
+                NSColor.colorWithCalibratedRed_green_blue_alpha_(0.12, 1.0, 0.32, 0.62),
+            NSParagraphStyleAttributeName: para,
+        }
+        text_attrs = {
+            NSFontAttributeName: NSFont.systemFontOfSize_(13.0),
+            NSForegroundColorAttributeName: NSColor.labelColor(),
+            NSParagraphStyleAttributeName: para,
+        }
+        out = NSMutableAttributedString.alloc().init()
+        for i, (hhmm, text) in enumerate(rows):
+            # A tab to a fixed stop keeps every text starting on one vertical line.
+            out.appendAttributedString_(NSAttributedString.alloc().initWithString_attributes_(
+                hhmm + "\t", time_attrs))
+            out.appendAttributedString_(NSAttributedString.alloc().initWithString_attributes_(
+                text + ("\n" if i < len(rows) - 1 else ""), text_attrs))
+        self._set_hist.textStorage().setAttributedString_(out)
 
     def settingsChanged_(self, _sender):
         # Pure wiring: read the controls, hand them to apply_settings, obey the answer.
@@ -2255,6 +2314,8 @@ class Controller(NSObject):
             "autosend_return": bool(self._set_ar.state()),
             "dock": bool(self._set_dk.state()),
             "vp": bool(self._set_vp.state()),
+            "waves": bool(self._set_wv.state()),
+            "caption": bool(self._set_cp.state()),
         })
         if lang != getattr(self, "_s_lang_code", lang):
             # The window is written in the language you dictate in, so changing

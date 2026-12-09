@@ -144,3 +144,11 @@ def test_toggle_send_return_flips_the_setting_the_engine_reads(tmp_path, monkeyp
     assert config.load()["autosend_return"] is False
     assert config.toggle_send_return() is True
     assert config.load()["autosend_return"] is True
+
+
+def test_the_voice_effects_are_on_by_default_and_never_restart_the_engine():
+    """09/12/2026: the waves on the bottom edge and the text above the Dock can
+    be switched off in Settings; both live in the pill, the engine never reads them."""
+    assert config.DEFAULTS["waves"] is True and config.DEFAULTS["caption"] is True
+    old = dict(config.DEFAULTS)
+    assert not config.engine_restart_needed(old, {**old, "waves": False, "caption": False})

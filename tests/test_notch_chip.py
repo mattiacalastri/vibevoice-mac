@@ -212,3 +212,13 @@ def test_the_live_caption_width_is_bounded():
     assert w == nc.CAPTION_MIN_W and y == nc.CAPTION_GAP
     _x, _y, w, _h = nc.caption_rect(screen, hidden_dock, 5000.0)
     assert w == nc.CAPTION_MAX_W
+
+
+def test_the_effects_follow_the_settings_file(tmp_path):
+    import json
+    cfg = tmp_path / "config.json"
+    assert nc.read_effects(cfg) == (True, True)                     # no file: both on
+    cfg.write_text(json.dumps({"waves": False, "caption": True}))
+    assert nc.read_effects(cfg) == (False, True)
+    cfg.write_text("{torn")
+    assert nc.read_effects(cfg) == (True, True)                     # torn: never off by accident

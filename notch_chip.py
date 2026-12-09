@@ -115,6 +115,16 @@ def caption_rect(frame: tuple, visible: tuple, text_w: float) -> tuple:
     return (sx + (sw - w) / 2.0, max(sy, vy) + CAPTION_GAP, w, CAPTION_H)
 
 
+def read_effects(path) -> tuple:
+    """(waves, caption) from the settings file; on when absent or unreadable —
+    a torn file must not switch an effect off behind the user's back."""
+    try:
+        cfg = json.loads(Path(path).read_text(encoding="utf-8"))
+        return bool(cfg.get("waves", True)), bool(cfg.get("caption", True))
+    except Exception:
+        return True, True
+
+
 def chip_bars(levels, n: int = 5, gain: float = 12.0) -> list:
     """The last `n` RMS values as bar heights 0..1, newest on the right."""
     if not levels:
@@ -565,7 +575,7 @@ class NotchChip(NSObject):
     def _caption(self, text, mode):
         """Show or refresh the caption above the Dock with `text`."""
         text = " ".join((text or "").split())
-        if not text:
+        if not text or not getattr(self, "caption_on_cfg", True):
             return
         scr = NSScreen.mainScreen() or _notch_screen()
         f, v = scr.frame(), scr.visibleFrame()
@@ -686,6 +696,8 @@ class NotchChip(NSObject):
                     pass
                 self._play("press")
                 self._note("press")
+                # Read on every press: a switch flipped in Settings counts from the next talk.
+                self.waves_on, self.caption_on_cfg = read_effects(self.state_dir / "config.json")
                 self._set_mode("rec")
                 self.view.copied = False
                 self.view.text = ""
@@ -772,7 +784,8 @@ class NotchChip(NSObject):
             self.view.setNeedsDisplay_(True)
         if self.glow is not None:
             try:
-                self.glow.update(self.mode == "rec", self.last_levels, now,
+                self.glow.update(self.mode == "rec" and getattr(self, "waves_on", True),
+                                 self.last_levels, now,
                                  getattr(self, "cutout", None))
             except Exception as err:
                 self._note(f"edge glow error: {err}")

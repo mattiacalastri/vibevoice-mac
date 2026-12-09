@@ -57,3 +57,11 @@ def test_last_dictation_is_the_newest_usable_line(tmp_path):
     assert last_dictation_text(path) is None
     path.write_text('{"ts": 1, "text": "prima"}\n{"ts": 2, "text": "seconda"}\n{"ts": 3, "te')
     assert last_dictation_text(path) == "seconda"
+
+
+def test_the_window_gets_time_and_text_apart_to_style_them():
+    from vibevoice import split_history_line
+    ts = datetime(2026, 12, 9, 19, 49).timestamp()
+    assert split_history_line({"ts": ts, "text": " Molto figo. "}) == ("19:49", "Molto figo.")
+    assert split_history_line({"text": "senza ora"}) == ("", "senza ora")
+    assert split_history_line({"ts": ts, "text": "  "}) is None
