@@ -45,8 +45,13 @@ EMPTY_GRACE_S = 1.0      # idle right after release is the tail, not the verdict
 WING = 74.0              # width of each wing beside the notch
 BIG_WING = 150.0         # the missed-paste card: wider…
 BIG_EXTRA_H = 64.0       # …and hanging this far below the notch
-LIVE_EXTRA_H = 34.0      # the live-text strip under the notch while you speak
 REPORT_WAIT_S = 1.5      # after raw.txt changes, how long the paste report may take
+# The live caption above the Dock (09/12/2026): the text being dictated, in a
+# pill centred on the screen just over the Dock, instead of a strip under the notch.
+CAPTION_H = 40.0
+CAPTION_PAD = 22.0       # text inset from each end of the pill (the dot sits in it)
+CAPTION_GAP = 10.0       # space between the Dock and the pill
+CAPTION_MIN_W, CAPTION_MAX_W = 180.0, 680.0
 
 
 def is_chord(flags: int) -> bool:
@@ -98,6 +103,26 @@ def chip_rect(sx: float, sy: float, sw: float, sh: float,
     `wing` points wider on each side (0 = folded into the notch)."""
     w = notch_w + 2.0 * wing
     return (sx + (sw - w) / 2.0, sy + sh - notch_h, w, notch_h)
+
+
+def caption_rect(frame: tuple, visible: tuple, text_w: float) -> tuple:
+    """(x, y, w, h) of the live caption: centred, just above the Dock. The
+    visible frame starts above a bottom Dock; with the Dock hidden or on a side
+    it starts at the screen edge and the pill sits that gap above it."""
+    sx, sy, sw, _sh = frame
+    vy = visible[1]
+    w = max(CAPTION_MIN_W, min(CAPTION_MAX_W, text_w + 2.0 * CAPTION_PAD))
+    return (sx + (sw - w) / 2.0, max(sy, vy) + CAPTION_GAP, w, CAPTION_H)
+
+
+def read_effects(path) -> tuple:
+    """(waves, caption) from the settings file; on when absent or unreadable —
+    a torn file must not switch an effect off behind the user's back."""
+    try:
+        cfg = json.loads(Path(path).read_text(encoding="utf-8"))
+        return bool(cfg.get("waves", True)), bool(cfg.get("caption", True))
+    except Exception:
+        return True, True
 
 
 def chip_bars(levels, n: int = 5, gain: float = 12.0) -> list:
@@ -358,6 +383,49 @@ class ChipView(NSView):
         text_at("✕", cx, cy, 12.0, (0.55, 1.0))
 
 
+def _caption_attrs(mode):
+    white = 0.97 if mode == "rec" else 0.7
+    return {NSFontAttributeName: NSFont.systemFontOfSize_(14.0),
+            NSForegroundColorAttributeName: NSColor.colorWithCalibratedWhite_alpha_(white, 1.0)}
+
+
+def _caption_line(text, mode, avail):
+    """The tail of `text` that fits `avail` points, and its width."""
+    attrs = _caption_attrs(mode)
+    words = " ".join(text.split()).split(" ")
+    line = " ".join(words)
+    while True:
+        width = NSAttributedString.alloc().initWithString_attributes_(line, attrs).size().width
+        if width <= avail or len(words) <= 1:
+            return line, width
+        words = words[1:]
+        line = "…" + " ".join(words)
+
+
+class CaptionView(NSView):
+    """The pill above the Dock: a status dot and the dictated text."""
+
+    def initWithFrame_(self, frame):
+        self = objc.super(CaptionView, self).initWithFrame_(frame)
+        if self is None:
+            return None
+        self.mode, self.line, self.phase = "rec", "", 0.0
+        return self
+
+    def drawRect_(self, rect):
+        b = self.bounds()
+        w, h = b.size.width, b.size.height
+        NSColor.colorWithCalibratedWhite_alpha_(0.06, 0.86).setFill()
+        NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+            NSMakeRect(0, 0, w, h), h / 2.0, h / 2.0).fill()
+        color = {"rec": RED, "busy": AMBER, "sent": GREEN}.get(self.mode, GREY)
+        alpha = 0.88 + 0.12 * math.sin(self.phase * 6.0) if self.mode == "rec" else 1.0
+        NSColor.colorWithSRGBRed_green_blue_alpha_(*color, alpha).setFill()
+        NSBezierPath.bezierPathWithOvalInRect_(NSMakeRect(9.0, h / 2.0 - 3.5, 7.0, 7.0)).fill()
+        NSAttributedString.alloc().initWithString_attributes_(
+            self.line, _caption_attrs(self.mode)).drawAtPoint_(NSMakePoint(CAPTION_PAD, h / 2.0 - 9.0))
+
+
 class NotchChip(NSObject):
     """Owns the chord gate, the `ptt` flag, the chip panel and the cues."""
 
@@ -485,6 +553,56 @@ class NotchChip(NSObject):
         panel.setAlphaValue_(0.0)
         self.panel = panel
         self.view = view
+        # The live caption above the Dock: same kind of panel, never clickable.
+        cap = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            NSMakeRect(0, 0, CAPTION_MIN_W, CAPTION_H), style, NSBackingStoreBuffered, False)
+        cap.setOpaque_(False)
+        cap.setBackgroundColor_(NSColor.clearColor())
+        cap.setLevel_(NSStatusWindowLevel + 1)
+        cap.setHasShadow_(False)
+        cap.setIgnoresMouseEvents_(True)
+        cap.setCollectionBehavior_(
+            NSWindowCollectionBehaviorCanJoinAllSpaces
+            | NSWindowCollectionBehaviorStationary
+            | NSWindowCollectionBehaviorFullScreenAuxiliary)
+        cview = CaptionView.alloc().initWithFrame_(NSMakeRect(0, 0, CAPTION_MIN_W, CAPTION_H))
+        cview.setAutoresizingMask_(18)
+        cap.setContentView_(cview)
+        cap.setAlphaValue_(0.0)
+        self.caption, self.caption_view, self.caption_on = cap, cview, False
+
+    @objc.python_method
+    def _caption(self, text, mode):
+        """Show or refresh the caption above the Dock with `text`."""
+        text = " ".join((text or "").split())
+        if not text or not getattr(self, "caption_on_cfg", True):
+            return
+        scr = NSScreen.mainScreen() or _notch_screen()
+        f, v = scr.frame(), scr.visibleFrame()
+        frame = (f.origin.x, f.origin.y, f.size.width, f.size.height)
+        visible = (v.origin.x, v.origin.y, v.size.width, v.size.height)
+        line, width = _caption_line(text, mode, CAPTION_MAX_W - 2.0 * CAPTION_PAD)
+        self.caption_view.mode, self.caption_view.line = mode, line
+        self.caption_view.phase = time.time() - self.t0
+        self.caption.setFrame_display_(NSMakeRect(*caption_rect(frame, visible, width)), True)
+        self.caption_view.setNeedsDisplay_(True)
+        if not self.caption_on:
+            self.caption_on = True
+            self.caption.orderFrontRegardless()
+            NSAnimationContext.beginGrouping()
+            NSAnimationContext.currentContext().setDuration_(0.15)
+            self.caption.animator().setAlphaValue_(1.0)
+            NSAnimationContext.endGrouping()
+
+    @objc.python_method
+    def _caption_hide(self):
+        if not self.caption_on:
+            return
+        self.caption_on = False
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.currentContext().setDuration_(0.22)
+        self.caption.animator().setAlphaValue_(0.0)
+        NSAnimationContext.endGrouping()
 
     @objc.python_method
     def _show(self, big=False, extra=BIG_EXTRA_H, clickable=None):
@@ -578,10 +696,12 @@ class NotchChip(NSObject):
                     pass
                 self._play("press")
                 self._note("press")
+                # Read on every press: a switch flipped in Settings counts from the next talk.
+                self.waves_on, self.caption_on_cfg = read_effects(self.state_dir / "config.json")
                 self._set_mode("rec")
                 self.view.copied = False
                 self.view.text = ""
-                self.live_open = False
+                self._caption_hide()
                 self._show()
         elif event == "release":
             self.clear_flag()
@@ -593,6 +713,8 @@ class NotchChip(NSObject):
                 self._play("release")
                 self._note("release")
                 self._set_mode("busy")
+                if self.caption_on:
+                    self._caption(self.view.text, "busy")
 
         # Files at 20 Hz (the rate the engine writes levels.bin), the keys and
         # the drawing at 60: three times fewer reads for no visible change.
@@ -603,10 +725,9 @@ class NotchChip(NSObject):
             self.view.bars = chip_bars(self.last_levels)
             draft = self._draft()
             if draft:
+                # The live text goes above the Dock; the notch keeps its wings.
                 self.view.text = draft
-                if not getattr(self, "live_open", False):
-                    self.live_open = True
-                    self._show(big=True, extra=LIVE_EXTRA_H, clickable=False)
+                self._caption(draft, "rec")
         elif self.mode == "busy" and poll:
             verdict = release_outcome(self.raw_before, self._raw_mtime(),
                                       self._state(), now - self.t_mode)
@@ -638,8 +759,11 @@ class NotchChip(NSObject):
                     final = (self.state_dir / "raw.txt").read_text(encoding="utf-8").strip()
                     if final:
                         self.view.text = final
+                        self._caption(final, "sent")
                 except Exception:
                     pass
+            if verdict in ("empty", "missed"):
+                self._caption_hide()
             if verdict:
                 self._note(f"{verdict} after {now - self.t_mode:.2f}s")
                 self._play("empty" if verdict == "missed" else verdict)
@@ -650,6 +774,7 @@ class NotchChip(NSObject):
             if now - self.t_mode >= LINGER_S:
                 self.mode = None
                 self._hide()
+                self._caption_hide()
         elif self.mode == "missed" and now - self.t_mode >= MISSED_LINGER_S:
             self.mode = None
             self._hide()
@@ -659,7 +784,8 @@ class NotchChip(NSObject):
             self.view.setNeedsDisplay_(True)
         if self.glow is not None:
             try:
-                self.glow.update(self.mode == "rec", self.last_levels, now,
+                self.glow.update(self.mode == "rec" and getattr(self, "waves_on", True),
+                                 self.last_levels, now,
                                  getattr(self, "cutout", None))
             except Exception as err:
                 self._note(f"edge glow error: {err}")

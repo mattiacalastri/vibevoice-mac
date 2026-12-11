@@ -32,6 +32,10 @@ DEFAULTS = {
     # Push-to-talk: hold Control to dictate, let go to send (the chip in
     # the notch shows it). Off = the always-listening VAD engine of before.
     "ptt": True,
+    # The voice effects of the pill while you dictate: Siri-style waves on the
+    # bottom edge, and the live text in a pill above the Dock. Pill-only.
+    "waves": True,
+    "caption": True,
 }
 
 

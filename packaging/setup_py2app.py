@@ -30,7 +30,7 @@ VERSION = "1.1.0"
 sys.setrecursionlimit(10000)
 
 APP = ["vibevoice.py"]
-DATA_FILES = ["engine.py", "autosend.py", "config.py", "notch_chip.py", "edge_glow.py", "requirements.txt",
+DATA_FILES = ["engine.py", "autosend.py", "adapt.py", "config.py", "notch_chip.py", "edge_glow.py", "requirements.txt",
               ("assets/sounds", ["assets/sounds/press.wav", "assets/sounds/release.wav",
                                  "assets/sounds/sent.wav", "assets/sounds/empty.wav"])]
 OPTIONS = {

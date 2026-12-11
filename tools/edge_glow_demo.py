@@ -5,6 +5,7 @@
 Not wired into VibeVoice: a standalone demo to look at before deciding.
 
     python3 tools/edge_glow_demo.py                 # the parade: 5 styles, 6 s each, labelled A–E
+    python3 tools/edge_glow_demo.py --nuovi         # the calmer second round, F–J
     python3 tools/edge_glow_demo.py --stile C       # one style, simulated voice, 8 s
     python3 tools/edge_glow_demo.py --stile C --live  # one style, live: lights while you hold
                                                     # Control and dictate (Ctrl+C to quit)
@@ -59,6 +60,34 @@ STYLES = {
     "D": ("Polpo · medio", POLPO, MID),
     "E": ("Polpo · acceso", POLPO, BOLD),
 }
+# Second round (09/12/2026, «A» is still too invasive and repetitive): calmer
+# shapes. Each extra key overrides the motion of the first five:
+#   turn  seconds per colour turn (0 = still) · voice  how much the voice moves it
+#   settle  opacity it sinks to after the first second (1 = stays lit)
+#   edge  "full" ring, or only the "top" (round the notch) or the "bottom"
+ICE = ["#8FD3FF", "#B9B6FF", "#8FD3FF", "#B9B6FF", "#8FD3FF"]
+THREAD = [(8.0, 0.35, 4.0), (2.0, 0.8, 0.0)]
+HAIR = [(4.0, 0.3, 2.0), (1.0, 0.7, 0.0)]
+GENTLE = [(18.0, 0.3, 10.0), (6.0, 0.6, 2.0), (2.0, 0.85, 0.0)]
+CALM = {
+    "F": ("Filo · un capello di luce, gira lento", APPLE, THREAD,
+          dict(turn=9.0, voice=0.3, settle=1.0, edge="full")),
+    "G": ("Respiro · si accende e poi si posa", APPLE, GENTLE,
+          dict(turn=0.0, voice=0.5, settle=0.3, edge="full")),
+    "H": ("Corona · solo in alto, attorno al notch", APPLE, GENTLE,
+          dict(turn=6.0, voice=0.6, settle=1.0, edge="top")),
+    "I": ("Orizzonte · solo in basso", APPLE, GENTLE,
+          dict(turn=6.0, voice=0.6, settle=1.0, edge="bottom")),
+    "J": ("Ghiaccio · un colore, fermo, segue la voce", ICE, HAIR,
+          dict(turn=0.0, voice=1.0, settle=0.6, edge="full")),
+}
+STYLES.update(CALM)
+DEFAULT_MOTION = dict(turn=1.8, voice=1.0, settle=1.0, edge="full")
+
+
+def motion(style):
+    entry = STYLES[style]
+    return entry[3] if len(entry) > 3 else DEFAULT_MOTION
 PARADE_S = 6.0
 TURN_S = 1.8
 FADE_IN, FADE_OUT = 0.25, 0.4
@@ -108,6 +137,28 @@ def ring_path(w, h, inset, corner, notch_w, notch_h):
     return p
 
 
+def edge_path(w, h, inset, notch_w, notch_h, edge):
+    """An open line along one edge: the top one dips around the notch."""
+    p = CGPathCreateMutable()
+    if edge == "bottom":
+        CGPathMoveToPoint(p, None, 0, inset)
+        CGPathAddLineToPoint(p, None, w, inset)
+        return p
+    T = h - inset
+    CGPathMoveToPoint(p, None, 0, T)
+    if notch_w:
+        nl, nr = (w - notch_w) / 2 - inset, (w + notch_w) / 2 + inset
+        nb = h - notch_h - inset
+        r = min(8.0 + inset, notch_h / 2)
+        CGPathAddLineToPoint(p, None, nl - r, T)
+        CGPathAddArcToPoint(p, None, nl, T, nl, T - r, r)
+        CGPathAddArcToPoint(p, None, nl, nb, nl + r, nb, r)
+        CGPathAddArcToPoint(p, None, nr, nb, nr, nb + r, r)
+        CGPathAddArcToPoint(p, None, nr, T, nr + r, T, r)
+    CGPathAddLineToPoint(p, None, w, T)
+    return p
+
+
 class GlowView(NSView):
     def initWithFrame_screen_style_(self, frame, scr, style):
         self = objc.super(GlowView, self).initWithFrame_(frame)
@@ -119,7 +170,11 @@ class GlowView(NSView):
         nw, nh = notch_size(scr)
         self.grads, self.halos = [], []
         root = self.layer()
-        _name, palette, rings = STYLES[style]
+        _name, palette, rings = STYLES[style][:3]
+        self.motion = motion(style)
+        edge = self.motion["edge"]
+        path = (ring_path(w, h, 1.5, 12.0, nw, nh) if edge == "full"
+                else edge_path(w, h, 1.5, nw, nh, edge))
         for width, alpha, blur in rings:
             holder = CALayer.layer()
             holder.setFrame_(((0, 0), (w, h)))
@@ -136,7 +191,7 @@ class GlowView(NSView):
             grad.setEndPoint_((0.5, 1.0))
             mask = CAShapeLayer.layer()
             mask.setFrame_(((0, 0), (w, h)))
-            mask.setPath_(ring_path(w, h, 1.5, 12.0, nw, nh))
+            mask.setPath_(path)
             mask.setLineWidth_(width)
             mask.setFillColor_(None)
             mask.setStrokeColor_(NSColor.whiteColor().CGColor())
@@ -155,6 +210,7 @@ class GlowView(NSView):
         ex, ey = 0.5 + 0.5 * math.cos(angle), 0.5 + 0.5 * math.sin(angle)
         for g in self.grads:
             g.setEndPoint_((ex, ey))
+        level *= self.motion["voice"]
         for i, (holder, mask, width, alpha) in enumerate(self.halos):
             boost = (1.0 + 1.4 * level) if i < 2 else (1.0 + 0.3 * level)
             mask.setLineWidth_(width * boost)
@@ -188,7 +244,7 @@ class Demo(NSObject):
     @objc.python_method
     def _label_window(self):
         scr = NSScreen.mainScreen().frame()
-        w, h = 360.0, 64.0
+        w, h = 640.0, 64.0
         win = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(scr.origin.x + (scr.size.width - w) / 2, scr.origin.y + 120, w, h),
             NSWindowStyleMaskBorderless, NSBackingStoreBuffered, False)
@@ -264,7 +320,12 @@ class Demo(NSObject):
             fade = max(0.0, 1.0 - (now - self.hidden_at) / FADE_OUT)
             if fade == 0.0:
                 self.shown_at = None
-        angle = -2 * math.pi * t / TURN_S                   # clockwise
+        m = motion(self.current)
+        if self.shown_at is not None and m["settle"] < 1.0:
+            age = now - self.shown_at
+            if age > 1.0:          # a first second lit, then it sinks and stays low
+                fade *= m["settle"] + (1 - m["settle"]) * math.exp(-(age - 1.0) / 0.6)
+        angle = -2 * math.pi * t / m["turn"] if m["turn"] else math.pi / 2
         for _win, _scr, view in self.windows:
             if view is not None:
                 view.frame_at(angle, self.level, fade)
@@ -277,6 +338,8 @@ def main():
     signal.signal(signal.SIGINT, signal.SIG_DFL)       # Ctrl+C quits the live mode
     if "--stile" in sys.argv:
         styles = [sys.argv[sys.argv.index("--stile") + 1].upper()]
+    elif "--nuovi" in sys.argv:
+        styles = list(CALM)
     else:
         styles = list(STYLES)
     demo = Demo.alloc().initWithStyles_live_(styles, "--live" in sys.argv)

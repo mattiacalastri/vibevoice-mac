@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""The screen-edge glow while Control is held (Siri style, «A · discreto»).
+"""The screen-edge glow while Control is held (Siri palette, «I · Orizzonte»).
 
-Style A of five was picked on 30/10/2026 («tutti gli altri sono troppo
-invasivi»): Apple's sampled palette, a thin core and a soft halo. The prototype
-with all five lives in tools/edge_glow_demo.py.
+Style A (full ring) was picked on 30/10/2026; on 09/12/2026 it was found too
+invasive and repetitive and «I» took its place: only the bottom edge. Both
+rounds (A–E, F–J) live in tools/edge_glow_demo.py; EDGE = "full" brings the
+ring back.
 
 Lives in the pill process (imported by notch_chip.py). One borderless,
 transparent, click-through window per screen, above apps, on every Space and
@@ -22,8 +23,42 @@ import math
 # ── pure logic ────────────────────────────────────────────────────────────────
 
 PALETTE = ["#0894FF", "#C959DD", "#FF2E54", "#FF9004", "#0894FF"]   # sampled from Siri
-RINGS = [(50.0, 0.45, 22.0), (20.0, 0.7, 8.0), (6.0, 0.95, 2.0), (2.0, 1.0, 0.0)]  # (width, alpha, blur)
-TURN_S = 1.8             # one turn of the colours, clockwise
+# 09/12/2026: «I · Orizzonte» (tools/edge_glow_demo.py --nuovi) replaced the
+# full ring, found too invasive and repetitive: one gentle line on the bottom
+# edge only, colours turning slowly, the voice moving it less.
+EDGE = "bottom"          # "bottom" = Siri waves on the bottom edge; "full" = the old ring
+RINGS = [(18.0, 0.3, 10.0), (6.0, 0.6, 2.0), (2.0, 0.85, 0.0)]  # ring: (width, alpha, blur)
+TURN_S = 6.0             # one turn of the colours, clockwise
+VOICE = 0.6              # ring: share of the voice level that widens and brightens it
+# The bottom light (09/12/2026, «più ampia, onde in stile Siri, più urlo e più
+# crescono»): a band rising from the bottom edge whose top is three travelling
+# sine waves; their height follows the voice straight away, the silence is a
+# low calm band. Three layers, wide blurred halo → bright thin core.
+WAVE_BASE = 16.0         # points of light in silence
+WAVE_AMP = 90.0          # extra points at full voice (shouting)
+WAVE_LAYERS = [(1.0, 0.45, 18.0), (0.55, 0.7, 6.0), (0.22, 0.95, 0.0)]  # (height share, alpha, blur)
+WAVES = [(1.6, 1.9, 0.5), (2.7, -2.6, 0.3), (4.3, 3.4, 0.2)]           # (cycles across, speed, weight)
+ATTACK, RELEASE = 0.55, 0.12   # per-tick follow of the voice: rises fast, falls gently
+
+
+def wave_heights(n: int, t: float, level: float, reveal: float = 1.0) -> list:
+    """Heights (points) of the bottom light at `n` points across the screen at
+    time `t`, for a 0..1 voice `level`; only the middle `reveal` share is lit,
+    so it opens from the centre. Each end of the lit span tapers to zero."""
+    out = []
+    half = reveal / 2.0
+    speed = 1.0 + 1.5 * level            # louder voice, livelier waves
+    for i in range(n):
+        u = i / (n - 1) if n > 1 else 0.5
+        d = abs(u - 0.5)
+        if reveal <= 0.0 or d >= half:
+            out.append(0.0)
+            continue
+        taper = math.sin(math.pi * (u - 0.5 + half) / (2 * half)) ** 0.35
+        wave = sum(wt * (0.5 + 0.5 * math.sin(2 * math.pi * cyc * u + sp * speed * t))
+                   for cyc, sp, wt in WAVES)
+        out.append(max(0.0, taper * (WAVE_BASE * (0.7 + 0.6 * wave) + WAVE_AMP * level * wave)))
+    return out
 FADE_IN, FADE_OUT = 0.25, 0.4
 REVEAL_IN = 0.3          # the light runs from the notch round the screen (30/10:
 REVEAL_OUT = 0.3         # «parte dal notch e si espande»; short — dictation happens all day).
@@ -122,6 +157,19 @@ def _ring_path(w, h, inset, corner, notch_w, notch_h, notch_r=8.0):
     return p
 
 
+def _bottom_path(w):
+    """A line along the bottom edge, left to right: revealing the stroke from
+    0.5 outwards makes the light open from the middle towards both corners."""
+    p = CGPathCreateMutable()
+    CGPathMoveToPoint(p, None, 0, 1.5)
+    CGPathAddLineToPoint(p, None, w, 1.5)
+    return p
+
+
+def _path(w, h, nw, nh, cr=8.0):
+    return _bottom_path(w) if EDGE == "bottom" else _ring_path(w, h, 1.5, 12.0, nw, nh, cr)
+
+
 class _GlowView(NSView):
     def initWithFrame_screen_(self, frame, scr):
         self = objc.super(_GlowView, self).initWithFrame_(frame)
@@ -134,7 +182,8 @@ class _GlowView(NSView):
         self.size, self.notch, self.cutout = (w, h), (nw, nh), None
         self.masks = []
         self.grads, self.rings = [], []
-        for width, alpha, blur in RINGS:
+        self.waves = EDGE == "bottom"
+        for width, alpha, blur in (WAVE_LAYERS if self.waves else RINGS):
             holder = CALayer.layer()
             holder.setFrame_(((0, 0), (w, h)))
             if blur:
@@ -149,10 +198,13 @@ class _GlowView(NSView):
             grad.setStartPoint_((0.5, 0.5))
             mask = CAShapeLayer.layer()
             mask.setFrame_(((0, 0), (w, h)))
-            mask.setPath_(_ring_path(w, h, 1.5, 12.0, nw, nh))
-            mask.setLineWidth_(width)
-            mask.setFillColor_(None)
-            mask.setStrokeColor_(NSColor.whiteColor().CGColor())
+            if self.waves:          # a filled band, reshaped every tick
+                mask.setFillColor_(NSColor.whiteColor().CGColor())
+            else:
+                mask.setPath_(_path(w, h, nw, nh))
+                mask.setLineWidth_(width)
+                mask.setFillColor_(None)
+                mask.setStrokeColor_(NSColor.whiteColor().CGColor())
             grad.setMask_(mask)
             self.masks.append(mask)
             holder.addSublayer_(grad)
@@ -166,12 +218,12 @@ class _GlowView(NSView):
         """Dip around the chip as it is drawn now — (width, height, radius) —
         instead of the bare notch: the chip grows wings and a text strip, and
         a ring bent around the small notch cut through them (30/10)."""
-        if cutout == self.cutout or not self.notch[0]:
+        if EDGE != "full" or cutout == self.cutout or not self.notch[0]:
             return
         self.cutout = cutout
         w, h = self.size
         cw, ch, cr = cutout if cutout else (self.notch[0], self.notch[1], 8.0)
-        path = _ring_path(w, h, 1.5, 12.0, cw, ch, cr)
+        path = _path(w, h, cw, ch, cr)
         CATransaction.begin()
         CATransaction.setDisableActions_(True)
         for m in self.masks:
@@ -179,12 +231,16 @@ class _GlowView(NSView):
         CATransaction.commit()
 
     @objc.python_method
-    def paint(self, angle, level, fade, reveal=1.0):
+    def paint(self, angle, level, fade, reveal=1.0, t=0.0):
         CATransaction.begin()
         CATransaction.setDisableActions_(True)
         end = (0.5 + 0.5 * math.cos(angle), 0.5 + 0.5 * math.sin(angle))
         for g in self.grads:
             g.setEndPoint_(end)
+        if self.waves:
+            self._paint_waves(level, fade, reveal, t)
+            CATransaction.commit()
+            return
         for m in self.masks:
             m.setStrokeStart_(0.5 - reveal / 2)
             m.setStrokeEnd_(0.5 + reveal / 2)
@@ -192,6 +248,20 @@ class _GlowView(NSView):
             mask.setLineWidth_(width * ((1.0 + 1.4 * level) if i < 2 else (1.0 + 0.3 * level)))
             holder.setOpacity_(min(1.0, alpha * (0.75 + 0.6 * level)) * fade)
         CATransaction.commit()
+
+    @objc.python_method
+    def _paint_waves(self, level, fade, reveal, t, n=120):
+        w = self.size[0]
+        heights = wave_heights(n, t, level, reveal)
+        for holder, mask, share, alpha in self.rings:
+            p = CGPathCreateMutable()
+            CGPathMoveToPoint(p, None, 0, 0)
+            for i, hgt in enumerate(heights):
+                CGPathAddLineToPoint(p, None, w * i / (n - 1), hgt * share)
+            CGPathAddLineToPoint(p, None, w, 0)
+            CGPathCloseSubpath(p)
+            mask.setPath_(p)
+            holder.setOpacity_(min(1.0, alpha * (0.8 + 0.4 * level)) * fade)
 
 
 class EdgeGlow(NSObject):
@@ -256,12 +326,16 @@ class EdgeGlow(NSObject):
         # In: the light runs out of the notch (reveal) at full opacity — a fade
         # on top would hide the run. Out: it runs back while it dims.
         fade = 1.0 if self.hidden_at is None else glow_fade(self.shown_at, self.hidden_at, now)
-        self.level += (voice_level(levels) - self.level) * 0.25
+        if EDGE == "bottom":     # the waves follow the voice at once, settle gently
+            target = voice_level(levels)
+            self.level += (target - self.level) * (ATTACK if target > self.level else RELEASE)
+        else:
+            self.level += (VOICE * voice_level(levels) - self.level) * 0.25
         angle = -2 * math.pi * (now - self.t0) / TURN_S
         for _win, view in self.windows:
             view.follow(cutout)
             view.paint(angle, self.level, fade,
-                       glow_reveal(self.shown_at, self.hidden_at, now))
+                       glow_reveal(self.shown_at, self.hidden_at, now), now - self.t0)
         if self.hidden_at is not None and fade == 0.0:
             for win, _v in self.windows:
                 win.orderOut_(None)

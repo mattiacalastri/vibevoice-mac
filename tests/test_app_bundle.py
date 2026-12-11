@@ -45,7 +45,7 @@ def test_bundle_layout(app):
     assert (app / "Contents" / "MacOS" / "VibeVoice").is_file()
     assert (app / "Contents" / "PkgInfo").is_file()
     res = app / "Contents" / "Resources"
-    for name in ("vibevoice.py", "engine.py", "autosend.py", "requirements.txt"):
+    for name in ("vibevoice.py", "engine.py", "autosend.py", "adapt.py", "requirements.txt"):
         assert (res / name).is_file(), f"missing bundled resource: {name}"
 
 

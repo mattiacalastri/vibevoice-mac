@@ -36,7 +36,7 @@ _WRITABLE_STATE = (
     "STATE_FILE", "LEVELS_FILE", "LEVELS_TMP", "RAW_FILE", "HISTORY_FILE",
     "METRICS_FILE", "CORRECTIONS_FILE", "DICT_FILE", "MUTED_FILE", "CORPUS_FILE",
     "PARTIAL_FILE", "PARTIAL_TMP", "AUTOSEND_PAUSE_FLAG", "PASTE_FILE",
-    "FIXES_FILE", "LEARNED_FIXES_FILE",
+    "FIXES_FILE", "LEARNED_FIXES_FILE", "ADAPT_FILE",
 )
 
 
@@ -83,6 +83,7 @@ def _no_outbound_effects_during_tests(tmp_path_factory):
                       lambda *a, **k: type("R", (), {"returncode": 0, "stderr": ""})())
         patch.setattr(_autosend, "afplay_sound", lambda *a, **k: None)
         patch.setattr(_autosend, "PAUSE_FLAG", home / "autosend_pause_flag")
+        patch.setattr(_autosend, "ADAPT_FILE", home / "autosend_adapt.json")
     except Exception:
         pass   # pynput absent: nothing of autosend can run anyway
     for attr in _WRITABLE_STATE:

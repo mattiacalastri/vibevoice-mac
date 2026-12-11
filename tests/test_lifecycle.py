@@ -185,6 +185,30 @@ def test_any_quit_stops_the_engine_not_only_our_menu_item(pill, monkeypatch):
     )
 
 
+def test_a_quit_kills_an_engine_that_ignores_sigterm(pill, monkeypatch, tmp_path):
+    """The 2026-11-02 orphan: the engine's main thread was wedged in CoreAudio,
+    so its SIGTERM handler never ran and the mic stayed lit with the app closed.
+    A quit must end it anyway — and only the pids that existed at quit time."""
+    engine_path = tmp_path / "engine.py"
+    engine_path.write_text("")
+    monkeypatch.setattr(pill, "ENGINE_PATH", engine_path)
+    deaf = subprocess.Popen([
+        sys.executable, "-c",
+        "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)",
+        str(engine_path)])
+    try:
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not pill._engine_running():
+            time.sleep(0.05)
+        pill._stop_engine(force_after=0.3)
+        deaf.wait(timeout=5)
+        assert deaf.returncode == -9, "SIGTERM-deaf engine survived the quit"
+    finally:
+        if deaf.poll() is None:
+            deaf.kill()
+            deaf.wait()
+
+
 def test_the_delegate_is_actually_wired(pill):
     """A hook nobody installs is a hook that never fires: main() must set it."""
     src = (REPO / "vibevoice.py").read_text()

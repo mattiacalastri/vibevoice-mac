@@ -150,8 +150,24 @@ def test_edge_glow_fades_in_and_out():
 
 
 def test_edge_glow_style_is_the_one_mattia_chose():
+    """09/12/2026: «I · Orizzonte» — only the bottom edge, gentle, slow colours
+    (the full ring «A» was too invasive and repetitive)."""
     import edge_glow as eg
-    assert eg.RINGS == [(50.0, 0.45, 22.0), (20.0, 0.7, 8.0), (6.0, 0.95, 2.0), (2.0, 1.0, 0.0)]
+    assert eg.EDGE == "bottom"
+    assert eg.TURN_S == 6.0
+
+
+def test_the_bottom_light_rises_in_siri_waves_with_the_voice():
+    """09/12/2026: a wider light on the bottom edge, in waves that grow with the voice."""
+    import edge_glow as eg
+    quiet = eg.wave_heights(64, 1.0, 0.0, 1.0)
+    loud = eg.wave_heights(64, 1.0, 1.0, 1.0)
+    assert len(quiet) == len(loud) == 64
+    assert min(quiet) >= 0.0 and max(quiet) >= eg.WAVE_BASE * 0.5   # lit even in silence
+    assert max(loud) > max(quiet) + eg.WAVE_AMP * 0.4               # the voice lifts it
+    assert eg.wave_heights(64, 1.0, 1.0, 1.0) != eg.wave_heights(64, 1.4, 1.0, 1.0)  # it moves
+    half = eg.wave_heights(64, 1.0, 1.0, 0.5)                       # opening from the middle
+    assert half[0] == 0.0 and half[-1] == 0.0 and half[32] > 0.0
     assert eg.voice_level(None) == 0.0 and 0.0 < eg.voice_level([0.0] * 59 + [0.05]) <= 1.0
 
 
@@ -177,3 +193,32 @@ def test_the_glow_runs_out_of_the_notch_and_back():
     assert eg.glow_reveal(0.0, None, 1.0) == 1.0
     assert eg.glow_reveal(0.0, 2.0, 2.0) == 1.0
     assert eg.glow_reveal(0.0, 2.0, 2.0 + eg.REVEAL_S) < 1e-9
+
+
+def test_the_live_caption_sits_above_the_dock_centred():
+    """09/12/2026: the dictated text shows live in a chip above the Dock."""
+    screen = (0.0, 0.0, 1512.0, 982.0)
+    with_dock = (0.0, 78.0, 1512.0, 871.0)          # visible frame starts above the Dock
+    x, y, w, h = nc.caption_rect(screen, with_dock, 300.0)
+    assert y == 78.0 + nc.CAPTION_GAP and h == nc.CAPTION_H
+    assert abs((x + w / 2) - 756.0) < 1e-9           # centred on the screen
+    assert w == 300.0 + 2 * nc.CAPTION_PAD
+
+
+def test_the_live_caption_width_is_bounded():
+    screen = (0.0, 0.0, 1512.0, 982.0)
+    hidden_dock = (0.0, 0.0, 1512.0, 949.0)          # Dock hidden or on a side
+    _x, y, w, _h = nc.caption_rect(screen, hidden_dock, 5.0)
+    assert w == nc.CAPTION_MIN_W and y == nc.CAPTION_GAP
+    _x, _y, w, _h = nc.caption_rect(screen, hidden_dock, 5000.0)
+    assert w == nc.CAPTION_MAX_W
+
+
+def test_the_effects_follow_the_settings_file(tmp_path):
+    import json
+    cfg = tmp_path / "config.json"
+    assert nc.read_effects(cfg) == (True, True)                     # no file: both on
+    cfg.write_text(json.dumps({"waves": False, "caption": True}))
+    assert nc.read_effects(cfg) == (False, True)
+    cfg.write_text("{torn")
+    assert nc.read_effects(cfg) == (True, True)                     # torn: never off by accident
